@@ -241,13 +241,13 @@ const CATALOG_NOBEL_RC = {
   {label:"NobelReplace® Conical Connection — RP (Ø5.0mm)", source:"Nobel 2024/2025 p.19", material:"TiUnite®", items:[
     ["8mm","36710"],["10mm","36711"],["11.5mm","36712"],["13mm","36713"],["16mm","36714"]
   ]},
-  {label:"NobelReplace® CC PMC (0.75mm machined collar, cover screw included) — NP", source:"Nobel 2024/2025 p.19", material:"TiUnite®", items:[
+  {label:"NobelReplace® CC PMC — NP (Ø3.5mm)", source:"Nobel 2024/2025 p.19", hint:"0.75mm machined collar · cover screw included", material:"TiUnite®", items:[
     ["8mm","37284"],["10mm","37285"],["11.5mm","37287"],["13mm","37288"],["16mm","37289"]
   ]},
-  {label:"NobelReplace® CC PMC (cover screw included) — RP", source:"Nobel 2024/2025 p.19", material:"TiUnite®", items:[
+  {label:"NobelReplace® CC PMC — RP (Ø4.3mm)", source:"Nobel 2024/2025 p.19", hint:"0.75mm machined collar · cover screw included", material:"TiUnite®", items:[
     ["8mm","37290"],["10mm","37291"],["11.5mm","37292"],["13mm","37293"],["16mm","37294"]
   ]},
-  {label:"NobelReplace® CC PMC (cover screw included) — RP (Ø5.0mm)", source:"Nobel 2024/2025 p.19", material:"TiUnite®", items:[
+  {label:"NobelReplace® CC PMC — RP (Ø5.0mm)", source:"Nobel 2024/2025 p.19", hint:"0.75mm machined collar · cover screw included", material:"TiUnite®", items:[
     ["8mm","37295"],["10mm","37296"],["11.5mm","37297"],["13mm","37298"],["16mm","37299"]
   ]}
 ],

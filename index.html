@@ -180,6 +180,10 @@
   .cb-head h2{margin:2px 0 0; font-size:22px; color:var(--navy);}
   .cb-card{background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px; margin:10px 0;}
   .cb-card h3{margin:0 0 10px; font-size:15px; color:var(--navy); display:flex; align-items:center; gap:8px;}
+  /* A part with nothing that fits the implant: shown, but set back. */
+  .cb-none{background:#F7F8FA;}
+  .cb-none h3{color:var(--ink-soft); margin-bottom:4px;}
+  .cb-none .cb-note{margin-top:0;}
   .cb-x{margin-left:auto; border:none; background:transparent; color:var(--ink-soft); font-size:15px; width:28px; height:28px; border-radius:6px; cursor:pointer;}
   .cb-x:hover{background:#F1F2F4; color:var(--ink);}
   .cb-lbl{font-size:11px; font-weight:700; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.06em; margin:12px 0 6px;}
@@ -1791,13 +1795,14 @@ function saveOrder(){
   }catch(e){}
 }
 /* Puts back the saved order; returns when it was saved, or 0 if there was
-   none. Lines for a system no longer in the app are left out. */
+   none. Lines for a system no longer in the app are left out, and lines
+   whose catalog group has been renamed since are matched to it again. */
 function loadOrder(){
   try{
     const o = JSON.parse(localStorage.getItem(ORDER_KEY));
     if(!o || !o.selected || typeof o.selected!=='object') return 0;
     Object.entries(o.selected).forEach(([k,it])=>{
-      if(it && SYSTEMS[it.system] && it.ref && it.qty>0) selected[k] = it;
+      if(it && SYSTEMS[it.system] && it.ref && it.qty>0) selected[k] = relinkOrderLine(it);
     });
     orderCases = Array.isArray(o.orderCases) ? o.orderCases.filter(c=>c && SYSTEMS[c.sys]) : [];
     return Object.keys(selected).length ? (o.at || Date.now()) : 0;

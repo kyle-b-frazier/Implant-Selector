@@ -644,8 +644,9 @@ test('case builder All-on-X: an RB/WB part covers the implants with fewer choice
   assert.deepEqual(plain($('uncoveredImplants')(implants, [], fits, ['rbwb', 'wbOnly'])), plain(implants));
 });
 
-test('case builder All-on-X: with NP and RP implants, a part is counted only for the implants it fits', () => {
-  // A browser-like page for the builder: remembered picks, and a page to draw on.
+/* A browser-like page for the builder (remembered picks, a page to draw
+   on), taken down again after `fn`. `tap` taps an All-on-X size. */
+function withBuilderPage(fn) {
   const store = {};
   const view = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
   Object.assign(ctx, {
@@ -653,6 +654,8 @@ test('case builder All-on-X: with NP and RP implants, a part is counted only for
     document: { getElementById: (id) => (id === 'builderView' ? view : null), querySelectorAll: () => [], querySelector: () => null },
     window: { scrollBy() {}, scrollTo() {} },
   });
+  // index.html's own helper, which the part cards use.
+  if (!('torqueText' in ctx)) ctx.torqueText = (g) => g.torque || '';
   const run = (code) => vm.runInContext(code, ctx);
   const tap = (label, group, ref) => {
     run(`cb.pickers[${JSON.stringify(label)}] = { opt: 0, group: ${JSON.stringify(group)}, ref: null }`);
@@ -661,6 +664,15 @@ test('case builder All-on-X: with NP and RP implants, a part is counted only for
     run('cbOnClick(__tap)');
   };
   try {
+    fn({ store, run, tap });
+  } finally {
+    run('cb = null');
+    for (const k of ['localStorage', 'document', 'window', '__tap']) delete ctx[k];
+  }
+}
+
+test('case builder All-on-X: with NP and RP implants, a part is counted only for the implants it fits', () => {
+  withBuilderPage(({ store, run, tap }) => {
     // NobelActive: 2 × Ø3.5 (NP) and 2 × Ø4.3 (RP); the last case used RP parts.
     store.caseBuilderMemory = JSON.stringify({ 'nact|aox|Multi-unit Abutments': '38882', 'nact|aox|Cover Screws': '36650' });
     run(`cb = newCase('allonx'); cbSetSystem('nact');
@@ -695,8 +707,106 @@ test('case builder All-on-X: with NP and RP implants, a part is counted only for
     assert.deepEqual(plain(run('cb.counts')), { 'Multi-unit Abutments': { 38881: 3 } });
     assert.match(run('cbAllOnXCards()'), /This catalog has none that do/);
     assert.deepEqual(plain(run('cbCollect()').missing), []);
-  } finally {
-    run('cb = null');
-    for (const k of ['localStorage', 'document', 'window', '__tap']) delete ctx[k];
+  });
+});
+
+test('case builder: options with nothing that fits are left out, and the only one left is picked', () => {
+  const type = (sid, label) => $('builderPartTypes')(sid).find((p) => p.label === label);
+  const fitting = (sid, label, profile) => plain($('fittingOptions')(sid, type(sid, label), profile));
+  // NobelActive Ø3.0 has crown healing abutments only, and no Universal Base.
+  const n30 = implant('nact', '36769');
+  assert.deepEqual(fitting('nact', 'Healing Abutment', n30), [0]);
+  assert.equal($('resolvePartPick')('nact', type('nact', 'Healing Abutment'), n30, null, null).opt, 0);
+  assert.deepEqual(fitting('nact', 'Final Abutment', n30), [0, 1]);
+  // A Universal Base picked for another implant is dropped, not kept.
+  assert.equal($('resolvePartPick')('nact', type('nact', 'Final Abutment'), n30, { opt: 2, group: null, ref: null }, null).opt, null);
+  // NobelActive Ø5.5 (WP) has no 15° esthetic abutment.
+  assert.deepEqual(fitting('nact', 'Final Abutment', implant('nact', '37808')), [0, 2]);
+  // BLT RC: Variobase is the only final abutment, so it is picked outright.
+  assert.deepEqual(plain($('resolvePartPick')('blt', type('blt', 'Final Abutment'), implant('blt', '021.5310'), null, null)),
+    { opt: 1, group: 'RC Variobase® for Crown (incl. screw)', ref: '022.0103' });
+});
+
+test('case builder: a part nothing fits is skipped, and so are the parts that go on it', () => {
+  const types = $('builderPartTypes')('nact');
+  const n30 = implant('nact', '36769');
+  const np = implant('nact', '34125');
+  for (const label of ['Multi-unit Abutment', 'Multi-unit Healing Cap', 'Multi-unit Abutment Screw', 'Overdenture Abutment', 'Retention Inserts', 'Overdenture Processing']) {
+    const pt = types.find((p) => p.label === label);
+    assert.equal($('partTypeFits')('nact', pt, n30, types), false, label);
+    assert.equal($('partTypeFits')('nact', pt, np, types), true, label);
   }
+  withBuilderPage(({ run }) => {
+    // #8 is a NobelActive Ø3.0, #9 a Ø3.5 (NP).
+    run(`cb = newCase('case'); cb.teeth = { 8: 'implant', 9: 'implant' }; cbSetSystem('nact');
+         cb.needed = ['Cover Screw', 'Multi-unit Abutment', 'Multi-unit Healing Cap', 'Multi-unit Abutment Screw'];
+         cb.lead.implant = { group: 'NobelActive® — Ø3.0mm', ref: '36769' };
+         cb.own[9] = { implant: { group: 'NobelActive® — Ø3.5mm', ref: '34125' }, picks: {} };
+         cb.activeTooth = 8; cbRefreshAll();`);
+    // Only #9 has multi-unit parts to pick; #8's cover screw is its only one.
+    assert.deepEqual(plain(run('cbCollect()').missing), ['multi-unit abutment for #9', 'multi-unit healing cap for #9', 'multi-unit abutment screw for #9']);
+    const html = run('cbPartCards()');
+    assert.match(html, /None in this catalog fits this implant \(NobelActive® — Ø3\.0mm\)/);
+    assert.equal((html.match(/Goes on a multi-unit abutment, and none fits this implant/g) || []).length, 2);
+    // A parts-only case with nothing that fits can't be added empty.
+    run(`cb = newCase('case'); cbSetSystem('nact'); cb.fixedImplant = { group: 'NobelActive® — Ø3.0mm', name: '10mm', ref: '36769', qty: 1 };
+         cb.lead.implant = { group: 'NobelActive® — Ø3.0mm', ref: '36769' }; cb.needed = ['Multi-unit Abutment']; cbRefreshAll();`);
+    assert.deepEqual(plain(run('cbCollect()').missing), ['parts']);
+  });
+});
+
+test('case builder: the multi-unit screw is matched to the abutment picked', () => {
+  assert.deepEqual(plain($('labelAngles')('Straight')), [0]);
+  assert.deepEqual(plain($('labelAngles')('Multi-unit Abutment Screw — for TiUnite® 0°/17° abutments')), [0, 17]);
+  const screws = (sid, implantRef, muRef) => {
+    const profile = $('cloneProfile')(implant(sid, implantRef));
+    if (muRef) profile.picked = { 'Multi-unit Abutment': find(sid, $('WIZARD_CONFIG')[sid].find((s) => s.label === 'Multi-unit Abutment').options[0].category, muRef) };
+    const option = $('builderPartTypes')(sid).find((p) => p.label === 'Multi-unit Abutment Screw').options[0];
+    return plain($('optionGroups')(sid, option, profile).flatMap((g) => g.items.map(([, ref]) => ref)));
+  };
+  // Nobel conical: the angled-abutment screw only with a 17° or 30° abutment; never the laboratory screws.
+  assert.deepEqual(screws('nact', '34125'), ['36892', '29285']);
+  assert.deepEqual(screws('nact', '34125', '38881'), ['29285']); // straight
+  assert.deepEqual(screws('nact', '34125', '38888'), ['36892', '29285']); // 17°
+  assert.deepEqual(screws('nact', '34131', '38895'), ['37893', '29285']); // RP 30°
+  // Zygoma Xeal: the 0° screw of the abutment's size, or the 17° screw.
+  assert.deepEqual(screws('nzeh', '301554', '301568'), ['301755']); // 0° M
+  assert.deepEqual(screws('nzeh', '301554', '301570'), ['301757']); // 0° XL
+  assert.deepEqual(screws('nzeh', '301554', '301571'), ['301995']); // 17° S
+  // Zygoma TiUnite: the plain abutment screw for 0°, the angled one for 17°.
+  assert.deepEqual(screws('nzeh', '38283', '32330'), ['33397']);
+  assert.deepEqual(screws('nzeh', '38283', '32328'), ['38621']);
+  assert.deepEqual(screws('nzcc', '301541', '301575'), ['301759']); // Xeal 45°
+});
+
+test('case builder All-on-X: caps and copings are counted for the implants a multi-unit abutment fits', () => {
+  withBuilderPage(({ run }) => {
+    // NobelActive: one Ø3.0 (no multi-unit abutment) and three Ø3.5 (NP).
+    run(`cb = newCase('allonx'); cbSetSystem('nact');
+         cb.needed = ['Primary Implants', 'Multi-unit Abutments', 'Temporary Copings', 'Healing Caps'];
+         cb.implantCounts['Primary Implants'] = { '36770': 1, '34126': 3 };`);
+    const html = run('cbAllOnXCards()');
+    assert.deepEqual(plain(run('cb.counts["Temporary Copings"]')), { 29046: 3 });
+    assert.match(html, /One for each of the 3 implants a multi-unit abutment fits/);
+    // Only Ø3.0 implants: nothing to count, and nothing holds up the order.
+    run(`cb = newCase('allonx'); cbSetSystem('nact');
+         cb.needed = ['Primary Implants', 'Multi-unit Abutments', 'Temporary Copings', 'Healing Caps'];
+         cb.implantCounts['Primary Implants'] = { '36770': 4 };`);
+    assert.equal((run('cbAllOnXCards()').match(/so there is nothing to count/g) || []).length, 2);
+    assert.deepEqual(plain(run('cbCollect()').missing), []);
+  });
+});
+
+test('saved orders and cases still load after a catalog group is renamed', () => {
+  // NobelReplace CC PMC RP Ø4.3 was saved as "… PMC (cover screw included) — RP".
+  const line = { name: '10mm', group: 'NobelReplace® CC PMC (cover screw included) — RP', category: 'Implants', qty: 1, system: 'nrcc', ref: '37291' };
+  assert.equal($('relinkOrderLine')(line).group, 'NobelReplace® CC PMC — RP (Ø4.3mm)');
+  assert.deepEqual(plain($('orderWarnings')({ 'nrcc::37291': line })), []);
+  const restored = $('cbRestore')({ kind: 'case', sys: 'nrcc', teeth: { 19: 'implant' }, needed: [], confirmed: [],
+    lead: { implant: { group: 'NobelReplace® CC PMC (0.75mm machined collar, cover screw included) — NP', ref: '37285' }, picks: {} }, own: {} });
+  assert.equal(restored.lead.implant.group, 'NobelReplace® CC PMC — NP (Ø3.5mm)');
+  // The PMC implants are one switch in the implant grid, with a row per size.
+  const grid = plain($('implantGrid')('nrcc'));
+  assert.deepEqual(grid.variants, ['NobelReplace® Conical Connection', 'NobelReplace® CC PMC']);
+  assert.deepEqual(grid.rows.filter((r) => r.variant === 'NobelReplace® CC PMC').map((r) => r.label), ['NP (Ø3.5mm)', 'RP (Ø4.3mm)', 'RP (Ø5.0mm)']);
 });

@@ -254,7 +254,8 @@ WIZARD_CONFIG.nrcc = [
   {label:"Temporary Abutment", options:[{label:"Temporary Abutment", category:"Temporary Abutments"}]},
   {label:"Implant Replica / Analog", options:[{label:"Implant Replica / Analog", category:"Implant Replicas & Analogs"}]},
   {label:"Multi-unit Abutment", options:[{label:"Multi-unit Abutment Plus", category:"Multi-unit Abutments Plus", labelMustExclude:"Accessories"}]},
-  {label:"Multi-unit Abutment Screw", options:[{label:"Screw for Multi-unit Abutment", category:"Clinical & Laboratory Screws", labelMustInclude:"Multi-unit Abutment restorations"}]},
+  // Clinical screws only: the laboratory versions stay in the catalog view.
+  {label:"Multi-unit Abutment Screw", options:[{label:"Screw for Multi-unit Abutment", category:"Clinical & Laboratory Screws", labelMustInclude:"Multi-unit Abutment restorations", itemNameExclude:"Laboratory"}]},
   {label:"Final Abutment", options:[
     {label:"Esthetic Abutment, straight", category:"Esthetic Abutments & Universal Base", labelMustInclude:"straight"},
     {label:"Esthetic Abutment, 15°", category:"Esthetic Abutments & Universal Base", labelMustInclude:"15°"},
@@ -476,6 +477,19 @@ function orderLineGroup(it){
     if(group) return group;
   }
   return null;
+}
+
+/* Points a saved order line back at its catalog group when that group
+   was renamed after the line was saved, finding the item by its REF.
+   Changes nothing when the line still matches or the REF is gone. */
+function relinkOrderLine(it){
+  if(orderLineGroup(it)) return it;
+  const cat = SYSTEMS[it.system].catalog;
+  for(const c of [it.category, ...Object.keys(cat).filter(c=>c!==it.category)]){
+    const group = (cat[c]||[]).find(g=>g.items.some(([,r])=>r===it.ref));
+    if(group){ it.group = group.label; it.category = c; break; }
+  }
+  return it;
 }
 
 /* Catalog citation for one order line, for the "catalog pages" switch on

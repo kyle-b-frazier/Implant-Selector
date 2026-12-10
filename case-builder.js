@@ -73,18 +73,20 @@ function gridColumns(rows){
 
 /* Overdenture attachments, for systems whose catalogs have them: the
    abutment (narrowed to the implant's platform), then the denture-side
-   parts, which fit any of that line's abutments. */
+   parts, which fit any of that line's abutments. `needs` names the part
+   another one goes on: with no abutment for the implant, there is
+   nothing for them to fit. */
 const OVERDENTURE_PARTS = {
   blc: [
     {label:"Overdenture Abutment", options:[{label:"Novaloc® abutment", category:"Novaloc® Abutments", labelMustInclude:["angulation","Angled"]}]},
-    {label:"Retention Inserts", options:[{label:"Novaloc® retention insert", category:"Novaloc® Abutments", labelMustInclude:"Retention Inserts", anyPlatform:true}]},
-    {label:"Overdenture Processing", options:[{label:"Novaloc® processing", category:"Novaloc® Abutments", labelMustInclude:["Processing Packages","Matrix Housings"], anyPlatform:true}]},
-    {label:"Overdenture Impression / Analog", options:[{label:"Novaloc® impression / analog", category:"Novaloc® Abutments", labelMustInclude:"Impression / Model", anyPlatform:true}]}
+    {label:"Retention Inserts", needs:"Overdenture Abutment", options:[{label:"Novaloc® retention insert", category:"Novaloc® Abutments", labelMustInclude:"Retention Inserts", anyPlatform:true}]},
+    {label:"Overdenture Processing", needs:"Overdenture Abutment", options:[{label:"Novaloc® processing", category:"Novaloc® Abutments", labelMustInclude:["Processing Packages","Matrix Housings"], anyPlatform:true}]},
+    {label:"Overdenture Impression / Analog", needs:"Overdenture Abutment", options:[{label:"Novaloc® impression / analog", category:"Novaloc® Abutments", labelMustInclude:"Impression / Model", anyPlatform:true}]}
   ],
   nrcc: [
     {label:"Overdenture Abutment", options:[{label:"Locator R-Tx® abutment", category:"Locator R-Tx® Abutments", labelMustInclude:["NP","RP","WP"]}]},
-    {label:"Retention Inserts", options:[{label:"Locator R-Tx® retention insert", category:"Locator R-Tx® Abutments", labelMustInclude:"Retention Inserts", anyPlatform:true}]},
-    {label:"Overdenture Processing", options:[{label:"Locator R-Tx® processing / impression", category:"Locator R-Tx® Abutments", labelMustInclude:"Processing Components", anyPlatform:true}]}
+    {label:"Retention Inserts", needs:"Overdenture Abutment", options:[{label:"Locator R-Tx® retention insert", category:"Locator R-Tx® Abutments", labelMustInclude:"Retention Inserts", anyPlatform:true}]},
+    {label:"Overdenture Processing", needs:"Overdenture Abutment", options:[{label:"Locator R-Tx® processing / impression", category:"Locator R-Tx® Abutments", labelMustInclude:"Processing Components", anyPlatform:true}]}
   ]
 };
 OVERDENTURE_PARTS.blx = OVERDENTURE_PARTS.blc;
@@ -125,15 +127,25 @@ function missingOverdentureParts(order){
    multi-unit abutment for systems that have one, and the overdenture
    parts at the end. The cap fits any multi-unit abutment of its line, so
    it isn't narrowed by implant platform. Overdenture abutments are left
-   out of "Final Abutment", since they have their own card. */
+   out of "Final Abutment", since they have their own card. The cap and
+   the multi-unit screw go on the multi-unit abutment (`needs`), and the
+   screw is matched to the abutment picked (`pairsWith`). */
 function builderPartTypes(systemId){
-  const steps = (WIZARD_CONFIG[systemId] || []).map(s=>({ label:s.label, options:s.options.filter(o=>!OVERDENTURE_CATEGORIES.has(o.category)) }))
+  const MU = 'Multi-unit Abutment';
+  const steps = (WIZARD_CONFIG[systemId] || []).map(s=>{
+    const step = { label:s.label, options:s.options.filter(o=>!OVERDENTURE_CATEGORIES.has(o.category)) };
+    if(s.label===MU+' Screw'){
+      step.needs = MU;
+      step.options = step.options.map(o=>({ ...o, pairsWith:MU }));
+    }
+    return step;
+  })
     .filter(s=>s.options.length)
     .concat(OVERDENTURE_PARTS[systemId] || []);
   const cap = MULTI_UNIT_CAP_TRIGGER[systemId];
-  const mu = steps.findIndex(s=>s.label==='Multi-unit Abutment');
+  const mu = steps.findIndex(s=>s.label===MU);
   if(cap && mu>=0){
-    steps.splice(mu+1, 0, { label:`Multi-unit ${cap.capLabel}`, options:[{
+    steps.splice(mu+1, 0, { label:`Multi-unit ${cap.capLabel}`, needs:MU, options:[{
       label:cap.capLabel, category:cap.category, labelMustInclude:cap.capGroupLabel,
       itemNameFilter:cap.capNameFilter, anyPlatform:true
     }]});
@@ -142,15 +154,60 @@ function builderPartTypes(systemId){
 }
 
 /* One option's groups, each with only the items that fit `profile`;
-   groups left with nothing are dropped. */
+   groups left with nothing are dropped. An option that `pairsWith`
+   another part keeps only what goes with the one picked for it, when the
+   profile carries that pick (`profile.picked[label]` = {group, name}). */
 function optionGroups(systemId, option, profile){
   const prof = option.anyPlatform ? makeProfile() : profile;
+  const base = option.pairsWith && profile && profile.picked ? profile.picked[option.pairsWith] : null;
   const groups = applyOptionLabelFilters((SYSTEMS[systemId].catalog[option.category] || []).slice(), option);
   return groups.map(g=>{
     let items = g.items;
     if(option.itemNameFilter) items = items.filter(([nm])=>nm.includes(option.itemNameFilter));
+    if(option.itemNameExclude) items = items.filter(([nm])=>![].concat(option.itemNameExclude).some(x=>nm.includes(x)));
+    if(base) items = items.filter(([nm])=>screwFitsAbutment(g, nm, base));
     return { group:g, items: wizardCandidateItems(systemId, option.category, g, items, prof) };
   }).filter(x=>x.items.length);
+}
+
+/* The angles a label names; "Straight" is 0°. */
+function labelAngles(label){
+  const out = (label.match(/\d+(?=°)/g) || []).map(Number);
+  if(/\bStraight\b/i.test(label)) out.push(0);
+  return [...new Set(out)];
+}
+/* Whether a multi-unit screw goes with the abutment picked (`base`:
+   {group, name}), going only by what the catalog names say: a screw
+   group naming angles must name the abutment's; an "Angled" screw is
+   for angled abutments, and a plain "Abutment Screw" listed beside one
+   is for the straight ones; a screw sized S/M/L/XL matches the
+   abutment's size. Anything the names don't settle is kept. */
+function screwFitsAbutment(group, name, base){
+  if(!base) return true;
+  const angles = labelAngles(base.group.label);
+  if(angles.length===1){
+    const angled = angles[0]>0;
+    const screwAngles = labelAngles(group.label);
+    if(screwAngles.length && !screwAngles.includes(angles[0])) return false;
+    if(/\bAngled\b/.test(name) && !angled) return false;
+    if(name==='Abutment Screw' && angled && group.items.some(([n])=>/\bAngled\b/.test(n))) return false;
+  }
+  const size = /^(S|M|L|XL)$/;
+  if(size.test(name) && size.test(base.name) && name!==base.name) return false;
+  return true;
+}
+
+/* Whether anything of a part type fits `profile`. A part that goes on
+   another one (`needs`, looked up in `all`) fits only where that one
+   does: no multi-unit abutment, no healing cap for it. */
+function partTypeFits(systemId, partType, profile, all){
+  if(!partType.options.some(o=>optionGroups(systemId, o, profile).length)) return false;
+  const base = partType.needs && (all || []).find(p=>p.label===partType.needs);
+  return !base || partTypeFits(systemId, base, profile, all);
+}
+/* The indexes of a part type's options that have something fitting. */
+function fittingOptions(systemId, partType, profile){
+  return partType.options.map((o,i)=>optionGroups(systemId, o, profile).length ? i : -1).filter(i=>i>=0);
 }
 
 /* GH × AH table for a group whose every item follows the GH/AH naming,
@@ -220,14 +277,15 @@ function commonLead(labels){
 
 /* Fills in a part pick: keeps whatever of `pick` is still valid, takes
    the only choice wherever there is just one, then falls back to the
-   remembered pick. Returns {opt, group, ref} with nulls for what is
-   still open. */
+   remembered pick. Options with nothing that fits are no choice at all.
+   Returns {opt, group, ref} with nulls for what is still open. */
 function resolvePartPick(systemId, partType, profile, pick, remembered){
   const out = { opt:null, group:null, ref:null };
   const opts = partType.options;
-  const tryOpt = i => (i!=null && opts[i]) ? i : null;
+  const fitting = fittingOptions(systemId, partType, profile);
+  const tryOpt = i => (i!=null && fitting.includes(i)) ? i : null;
   out.opt = tryOpt(pick && pick.opt);
-  if(out.opt==null && opts.length===1) out.opt = 0;
+  if(out.opt==null && fitting.length===1) out.opt = fitting[0];
   if(out.opt==null && remembered) out.opt = tryOpt(remembered.opt);
   if(out.opt==null) return out;
   const groups = optionGroups(systemId, opts[out.opt], profile);
@@ -354,6 +412,20 @@ function cbProfileFor(implant){
   if(!implant) return makeProfile();
   return implantProfileFor(cb.sys, WIZARD_IMPLANTS_CATEGORY_NAME[cb.sys], implant.group, '');
 }
+/* A tooth's implant profile, plus the parts picked for it so far, for
+   parts matched to another one (the multi-unit screw to its abutment). */
+function cbConfigProfile(config){
+  const p = cbProfileFor(config.implant);
+  p.picked = {};
+  cbPartTypes().forEach(pt=>{
+    const k = config.picks[pt.label];
+    if(!cb.needed.includes(pt.label) || !k || !k.ref || !pt.options[k.opt]) return;
+    const g = (SYSTEMS[cb.sys].catalog[pt.options[k.opt].category] || []).find(g=>g.label===k.group);
+    const it = g && g.items.find(([,r])=>r===k.ref);
+    if(it) p.picked[pt.label] = { group:g, name:it[0] };
+  });
+  return p;
+}
 
 function cbSetSystem(sysId){
   if(cb.sys === sysId) return;
@@ -387,12 +459,13 @@ function cbPartTypes(){
 }
 
 /* Re-checks every pick of a config against its implant, filling in
-   single choices and remembered picks. */
+   single choices and remembered picks. In card order, so a part matched
+   to another one sees that one's pick. */
 function cbRefresh(config){
   const mem = cbLoadMemory();
-  const profile = cbProfileFor(config.implant);
   cbPartTypes().forEach(pt=>{
     if(!cb.needed.includes(pt.label)) return;
+    const profile = cbConfigProfile(config);
     config.picks[pt.label] = resolvePartPick(cb.sys, pt, profile, config.picks[pt.label], mem[memoryKey(cb.sys, pt.label, profile)]);
   });
 }
@@ -412,10 +485,12 @@ function allOnXPartTypes(systemId){
   const out = [];
   const mu = cfg.find(s=>s.label==='Multi-unit Abutment');
   if(mu) out.push({ label:'Multi-unit Abutments', options:mu.options });
+  // Copings and caps go on the multi-unit abutments, so they are counted
+  // only for the implants one of those fits.
   const coping = MULTI_UNIT_TEMP_COPING_CONFIG[systemId];
-  if(coping && mu) out.push({ label:'Temporary Copings', options:[{ label:coping.label, category:coping.category, labelMustInclude:coping.groupLabel, itemNameFilter:coping.nameFilter }] });
+  if(coping && mu) out.push({ label:'Temporary Copings', needs:'Multi-unit Abutments', options:[{ label:coping.label, category:coping.category, labelMustInclude:coping.groupLabel, itemNameFilter:coping.nameFilter }] });
   const cap = MULTI_UNIT_CAP_TRIGGER[systemId];
-  if(cap && mu) out.push({ label:`${cap.capLabel}s`, options:[{ label:cap.capLabel, category:cap.category, labelMustInclude:cap.capGroupLabel, itemNameFilter:cap.capNameFilter }] });
+  if(cap && mu) out.push({ label:`${cap.capLabel}s`, needs:'Multi-unit Abutments', options:[{ label:cap.capLabel, category:cap.category, labelMustInclude:cap.capGroupLabel, itemNameFilter:cap.capNameFilter }] });
   const cover = cfg.find(s=>s.label==='Cover Screw');
   if(cover) out.push({ label:'Cover Screws', options:cover.options });
   const extras = ['Impression Coping','Analog','Implant Replica / Analog','Replacement Screw','Temporary Abutment','Impression / Analog','Healing Abutment'];
@@ -607,8 +682,11 @@ function cbNeededCard(){
 function cbChooser(pt, pick, profile, mode){
   const L = pt.label, m = mode || '';
   const res = { html:'', group:null, item:null, kinds:[] };
-  if(pt.options.length>1){
-    res.html += `<div class="cb-chips">${pt.options.map((o,i)=>cbChip(o.label, pick.opt===i, 'opt', cbData({l:L, i, m}))).join('')}</div>`;
+  // Only the options with something that fits; with one left, it is
+  // already picked and needs no chip.
+  const fitting = fittingOptions(cb.sys, pt, profile);
+  if(fitting.length>1){
+    res.html += `<div class="cb-chips">${fitting.map(i=>cbChip(pt.options[i].label, pick.opt===i, 'opt', cbData({l:L, i, m}))).join('')}</div>`;
   }
   if(pick.opt==null) return res;
   const opt = pt.options[pick.opt];
@@ -705,10 +783,19 @@ function cbPartCards(){
   const tooth = cb.activeTooth ?? cbImplantTeeth()[0];
   const config = cbConfig(tooth);
   if(!config.implant) return cb.needed.length ? `<p class="cb-note cb-pad">Pick the implant first; parts are narrowed to its platform.</p>` : '';
-  const profile = cbProfileFor(config.implant);
-  return cbPartTypes().filter(pt=>cb.needed.includes(pt.label)).map(pt=>{
+  const profile = cbConfigProfile(config);
+  const types = cbPartTypes();
+  const implantName = (cbImplantGroup(config.implant) || {}).label || '';
+  return types.filter(pt=>cb.needed.includes(pt.label)).map(pt=>{
     const pick = config.picks[pt.label] || {};
     const id = 'cb-part-' + pt.label.replace(/\W+/g,'-');
+    const x = `<button type="button" class="cb-x" data-a="need"${cbData({l:pt.label})} title="Not needed" aria-label="Not needed: ${cbEsc(pt.label)}">✕</button>`;
+    // Nothing of this kind fits the implant: say so, and don't hold up the
+    // order for it.
+    if(!partTypeFits(cb.sys, pt, profile, types)){
+      const why = cbNothingFits(pt, types, profile, implantName);
+      return `<div class="cb-card cb-none" id="${id}"><h3>${cbEsc(pt.label)}${x}</h3><p class="cb-note">${why}</p></div>`;
+    }
     const c = cbChooser(pt, pick, profile, '');
     const pack = c.item ? parsePackSize(c.item[0], c.group.label) : 1;
     const tq = c.item ? torqueText(c.group) : '';
@@ -726,8 +813,21 @@ function cbPartCards(){
       : c.item
       ? `<div class="cb-summary"><b>${cbEsc(c.group.label)}, ${cbEsc(c.item[0])}</b><span class="cb-ref">REF ${cbEsc(c.item[1])}${pack>1?` · ships ${pack}/pkg`:''}${tq?` · 🔧 ${cbEsc(tq)}`:''}</span>${c.group.caution?`<span class="cb-warn">⚠ ${cbEsc(c.group.caution)}</span>`:''}</div>`
       : '';
-    return `<div class="cb-card${missing?' cb-missing-card':''}" id="${id}"><h3>${cbEsc(pt.label)}<button type="button" class="cb-x" data-a="need"${cbData({l:pt.label})} title="Not needed" aria-label="Not needed: ${cbEsc(pt.label)}">✕</button></h3>${cbDiagram(pt.label, c.kinds)}${c.html}${done}</div>`;
+    return `<div class="cb-card${missing?' cb-missing-card':''}" id="${id}"><h3>${cbEsc(pt.label)}${x}</h3>${cbDiagram(pt.label, c.kinds)}${c.html}${done}</div>`;
   }).join('');
+}
+
+/* Why a part type has nothing to pick, e.g. "Goes on a multi-unit
+   abutment, and none fits this implant (NobelActive® — Ø3.0mm), so
+   there is nothing to pick." */
+function cbNothingFits(pt, types, profile, what){
+  const it = what ? `this implant (${cbEsc(what)})` : 'this implant';
+  const base = pt.needs && types.find(p=>p.label===pt.needs);
+  if(base && !partTypeFits(cb.sys, base, profile, types)){
+    const name = pt.needs.toLowerCase().replace(/s$/,'');
+    return `Goes on ${/^[aeiou]/.test(name)?'an':'a'} ${cbEsc(name)}, and none fits ${it}, so there is nothing to pick.`;
+  }
+  return `None in this catalog fits ${it}. Order directly from the manufacturer's catalog or your rep if you need one.`;
 }
 
 /* How many implants the All-on-X case has, for default part counts. */
@@ -750,11 +850,20 @@ function cbAllOnXImplants(){
 /* A counted card's candidate parts and which implants each one fits:
    {implants, cands, fits(partRef, implantRef), fitCount(partRef)}. With
    implants of more than one platform, a part made for one of them must
-   not be counted for the others. */
+   not be counted for the others. A card whose parts go on another card's
+   (`needs`: caps and copings on multi-unit abutments) counts only the
+   implants that card has something for, and has no candidates when it
+   has nothing for any of them. */
 function cbAllOnXFit(pt){
   const profile = cbAllOnXProfile();
-  const implants = cbAllOnXImplants();
+  let implants = cbAllOnXImplants();
   const parts = new Map();
+  const base = pt.needs && allOnXPartTypes(cb.sys).find(p=>p.label===pt.needs);
+  if(base){
+    const bf = cbAllOnXFit(base);
+    implants = implants.filter(im=>bf.cands.some(c=>bf.fits(c, im.key)));
+    if(bf.implants.length && !implants.length) return { implants, cands:[], fits:()=>false, fitCount:()=>0 };
+  }
   pt.options.forEach(opt=>optionGroups(cb.sys, opt, profile).forEach(g=>g.items.forEach(([nm,rf])=>{
     if(!parts.has(rf)) parts.set(rf, { group:g.group, name:nm, category:g.group.sourceCategory || opt.category });
   })));
@@ -805,9 +914,23 @@ function cbAllOnXCards(){
     const L = pt.label;
     if(!cb.needed.includes(L)) return;
     const counts = cb.counts[L] = cb.counts[L] || {};
-    const total = cbAllOnXImplantTotal();
     const fit = cbAllOnXFit(pt);
     const cands = fit.cands;
+    const x = `<button type="button" class="cb-x" data-a="need"${cbData({l:L})} title="Not needed" aria-label="Not needed: ${cbEsc(L)}">✕</button>`;
+    const id = `cb-part-${L.replace(/\W+/g,'-')}`;
+    // Nothing of this kind fits any of the implants: say so, and don't
+    // hold up the order for it.
+    if(!cands.length){
+      const why = pt.needs
+        ? `Goes on a ${cbEsc(pt.needs.toLowerCase().replace(/s$/,''))}, and none fits these implants, so there is nothing to count.`
+        : `None in this catalog fits these implants. Order directly from the manufacturer's catalog or your rep if you need one.`;
+      out.push(`<div class="cb-card cb-none" id="${id}"><h3>${cbEsc(L)}${x}</h3><p class="cb-note">${why}</p></div>`);
+      return;
+    }
+    // The implants this card is for: all of them, or for caps and copings
+    // the ones a multi-unit abutment fits.
+    const total = fit.implants.reduce((s,im)=>s+im.n, 0);
+    const mixed = total>0 && cands.some(c=>fit.fitCount(c) < total);
     // Only one part fits, or the one used last time does: add it without
     // asking, one for each implant it fits (not every implant: with NP and
     // RP implants, an RP part covers only the RP ones).
@@ -826,7 +949,10 @@ function cbAllOnXCards(){
       if(counts[rf]) lines.push({ g, nm, rf, cat: opt.category });
     }); }));
     const fN = cb.follow[L] ? fit.fitCount(cb.follow[L]) : 0;
-    const per = fN && fN < total ? (fN===1 ? 'One for the one implant it fits' : `One for each of the ${fN} implants it fits`) : 'One per implant';
+    const all = cbAllOnXImplantTotal();
+    const on = pt.needs ? `a ${pt.needs.toLowerCase().replace(/s$/,'')}` : 'it';
+    const per = !fN || fN>=all ? 'One per implant'
+      : fN===1 ? `One for the one implant ${on} fits` : `One for each of the ${fN} implants ${on} fits`;
     const followNote = cb.follow[L] && counts[cb.follow[L]]
       ? `<p class="cb-note">${cands.length===1 ? 'The only one that fits, so it was added. ' : (cb.fromLast && cb.fromLast[L] ? 'Same as your last All-on-X case. ' : '')}${per}; the count follows the implants above.</p>` : '';
     let html = lines.map(l=>cbCountRow(L, groupCount>1 ? `${l.g.group.label} · ${l.nm}` : l.nm, l.rf, counts[l.rf], parsePackSize(l.nm, l.g.group.label), l.g.group.caution)).join('');
@@ -838,13 +964,13 @@ function cbAllOnXCards(){
       const c = cbChooser(pt, picker, profile, 'x');
       kinds = c.kinds.concat(kinds);
       html += `<div class="cb-picker">${lines.length?`<div class="cb-lbl">Add another</div>`:''}${c.html}${
-        c.group ? `<p class="cb-note">Tap a size to add it${cbAllOnXImplantTotal()?', one per implant':''}.</p>` : ''}${
+        c.group ? `<p class="cb-note">Tap a size to add it${total ? (mixed ? ', one for each implant it fits' : ', one per implant') : ''}.</p>` : ''}${
         lines.length ? `<button type="button" class="cb-link" data-a="xadd"${cbData({l:L})}>Done adding</button>` : ''}</div>`;
     } else {
       if(cands.length>1) html += `<button type="button" class="cb-link" data-a="xadd"${cbData({l:L})}>+ Add another size</button>`;
     }
     const missing = (!lines.length || cbAllOnXBare(fit, counts).some(b=>b.fixable)) && cb.showMissing;
-    out.push(`<div class="cb-card${missing?' cb-missing-card':''}" id="cb-part-${L.replace(/\W+/g,'-')}"><h3>${cbEsc(L)}<button type="button" class="cb-x" data-a="need"${cbData({l:L})} title="Not needed" aria-label="Not needed: ${cbEsc(L)}">✕</button></h3>${cbDiagram(L, kinds)}${html}</div>`);
+    out.push(`<div class="cb-card${missing?' cb-missing-card':''}" id="${id}"><h3>${cbEsc(L)}${x}</h3>${cbDiagram(L, kinds)}${html}</div>`);
   });
   return out.join('');
 }
@@ -918,6 +1044,9 @@ function cbCollect(){
     const profile = cbAllOnXProfile();
     allOnXPartTypes(cb.sys).forEach(pt=>{
       if(!cb.needed.includes(pt.label)) return;
+      const fit = cbAllOnXFit(pt);
+      // Nothing of this kind fits any of the implants: not a pick to make.
+      if(!fit.cands.length) return;
       slots++;
       const counts = cb.counts[pt.label] || {};
       let any = false;
@@ -927,7 +1056,7 @@ function cbCollect(){
       if(!any) missing.push(pt.label.toLowerCase());
       // Implants of another platform that nothing in the card fits (e.g.
       // NP implants with only RP abutments) still need a size of their own.
-      else cbAllOnXBare(cbAllOnXFit(pt), counts).filter(b=>b.fixable).forEach(b=>missing.push(`${pt.label.toLowerCase()} for ${b.label}`));
+      else cbAllOnXBare(fit, counts).filter(b=>b.fixable).forEach(b=>missing.push(`${pt.label.toLowerCase()} for ${b.label}`));
     });
     if(!cb.needed.length) missing.push('parts');
     return { lines:[...lines.values()], missing, slots };
@@ -935,23 +1064,28 @@ function cbCollect(){
   const teeth = cb.fixedImplant ? [null] : cbImplantTeeth();
   if(!teeth.length) missing.push('teeth');
   const per = cb.fixedImplant ? (cb.fixedImplant.qty || 1) : 1;
+  const types = cbPartTypes();
   teeth.forEach(tooth=>{
     const config = cbConfig(tooth);
     const where = tooth==null ? '' : ` for #${tooth}`;
-    slots += (cb.fixedImplant ? 0 : 1) + cbPartTypes().filter(pt=>cb.needed.includes(pt.label)).length;
     if(!config.implant){
+      slots += (cb.fixedImplant ? 0 : 1) + types.filter(pt=>cb.needed.includes(pt.label)).length;
       missing.push('implant'+where);
-      cbPartTypes().forEach(pt=>{ if(cb.needed.includes(pt.label)) missing.push(pt.label.toLowerCase()+where); });
+      types.forEach(pt=>{ if(cb.needed.includes(pt.label)) missing.push(pt.label.toLowerCase()+where); });
       return;
     }
     if(!cb.fixedImplant){
+      slots++;
       const g = cbImplantGroup(config.implant);
-      const item = g.items.find(([,r])=>r===config.implant.ref);
+      const item = g && g.items.find(([,r])=>r===config.implant.ref);
+      if(!item){ missing.push('implant'+where); return; }
       add(item[1], item[0], g, implantCat, 1, 'pieces', tooth);
     }
-    const profile = cbProfileFor(config.implant);
-    cbPartTypes().forEach(pt=>{
-      if(!cb.needed.includes(pt.label)) return;
+    const profile = cbConfigProfile(config);
+    types.forEach(pt=>{
+      // A part with nothing that fits this implant is not a pick to make.
+      if(!cb.needed.includes(pt.label) || !partTypeFits(cb.sys, pt, profile, types)) return;
+      slots++;
       const pick = config.picks[pt.label];
       if(!pick || !pick.ref){ missing.push(pt.label.toLowerCase()+where); return; }
       const g = optionGroups(cb.sys, pt.options[pick.opt], profile).find(g=>g.group.label===pick.group);
@@ -969,7 +1103,7 @@ function cbCollect(){
     }));
     if(!any) missing.push('backup implants');
   }
-  if(cb.fixedImplant && !cb.needed.length) missing.push('parts');
+  if(cb.fixedImplant && !lines.size && !missing.length) missing.push('parts');
   return { lines:[...lines.values()], missing, slots };
 }
 
@@ -1103,7 +1237,19 @@ function cbSnapshot(){
   return JSON.parse(JSON.stringify({ ...cb, editing:[], confirmed:[...cb.confirmed], showMissing:false, dgOpen:null, lastDone:null, editCaseId:null }));
 }
 function cbRestore(state){
-  return { ...newCase(state.kind), ...JSON.parse(JSON.stringify(state)), editing:new Set(), confirmed:new Set(state.confirmed || []) };
+  const c = { ...newCase(state.kind), ...JSON.parse(JSON.stringify(state)), editing:new Set(), confirmed:new Set(state.confirmed || []) };
+  // An implant whose group was renamed since the case was saved is found
+  // again by its REF.
+  const groups = SYSTEMS[c.sys] ? (SYSTEMS[c.sys].catalog[WIZARD_IMPLANTS_CATEGORY_NAME[c.sys]] || []) : [];
+  const relink = im => {
+    if(!im || groups.some(g=>g.label===im.group)) return;
+    const g = groups.find(g=>g.items.some(([,r])=>r===im.ref));
+    if(g) im.group = g.label;
+  };
+  relink(c.lead && c.lead.implant);
+  Object.values(c.own || {}).forEach(o=>relink(o && o.implant));
+  relink(c.fixedImplant);
+  return c;
 }
 /* Opens a case already in the order to change it; "Update order" then
    replaces what it added. */
@@ -1228,7 +1374,7 @@ function cbOnClick(e){
         // First step of a two-step type pick; a step with one type picks it.
         const nk = cbNarrowKey(d.l, d.m);
         const pt = cbPartTypes().find(t=>t.label===d.l);
-        const profile = x ? cbAllOnXProfile() : cbProfileFor(cbConfig(cb.activeTooth ?? cbImplantTeeth()[0]).implant);
+        const profile = x ? cbAllOnXProfile() : cbConfigProfile(cbConfig(cb.activeTooth ?? cbImplantTeeth()[0]));
         const labels = optionGroups(cb.sys, pt.options[cur.opt], profile).map(g=>g.group.label);
         const split = splitTypeLabels(labels);
         const shownHead = split && cur.group ? split.head(cur.group) : cb.narrow[nk];
