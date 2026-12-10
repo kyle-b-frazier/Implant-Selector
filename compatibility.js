@@ -216,7 +216,14 @@ const WIZARD_CONFIG = {
     {label:"Healing Abutment", options:[{label:"Healing Abutment", category:"Healing Abutments"}]},
     {label:"Impression Coping", options:[{label:"Impression Component", category:"Impression Components"}]},
     {label:"Temporary Abutment", options:[{label:"Temporary Abutment", category:"Temporary Abutments"}]},
-    {label:"Final Abutment", options:[{label:"Anatomic / Cementable Abutment", category:"Anatomic & Cementable Abutments"}]},
+    // Same choices as BLC/BLX: Variobase for Crown (not AS) and gold. The
+    // RC platform has Variobase but no anatomic, cementable or gold
+    // abutment in the catalog.
+    {label:"Final Abutment", options:[
+      {label:"Anatomic / Cementable Abutment", category:"Anatomic & Cementable Abutments"},
+      {label:"Variobase® (screw-retained crown)", category:"Variobase & Gold Abutments", labelMustInclude:"Variobase® for Crown", labelMustExclude:"Crown AS"},
+      {label:"Gold", category:"Variobase & Gold Abutments", labelMustInclude:"Gold Abutment"}
+    ]},
     {label:"Replacement Screw", options:[{label:"Replacement Screw", category:"Replacement Screws"}]}
   ],
   gm: [

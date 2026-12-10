@@ -244,6 +244,27 @@ function resolvePartPick(systemId, partType, profile, pick, remembered){
   return out;
 }
 
+/* The implants a counted All-on-X card leaves without a part, one piece
+   per implant. `implants` is [{key, n}] (n implants of that size),
+   `parts` is [{key, pieces}], fits(partKey, implantKey) says whether a
+   part goes on an implant, and `candidates` lists every part key the
+   card offers. A part fitting fewer implants is placed first, onto the
+   implants with the fewest candidates, so an RB/WB part isn't used up on
+   a WB implant that a WB-only part could take. Returns [{key, n}]. */
+function uncoveredImplants(implants, parts, fits, candidates){
+  const left = implants.map(im=>({ key:im.key, n:im.n }));
+  const reach = p => implants.filter(im=>fits(p.key, im.key)).reduce((s,im)=>s+im.n, 0);
+  const choices = im => (candidates || parts.map(p=>p.key)).filter(c=>fits(c, im.key)).length;
+  parts.slice().sort((a,b)=>reach(a)-reach(b)).forEach(p=>{
+    let pieces = p.pieces;
+    left.filter(im=>im.n>0 && fits(p.key, im.key)).sort((a,b)=>choices(a)-choices(b)).forEach(im=>{
+      const k = Math.min(pieces, im.n);
+      im.n -= k; pieces -= k;
+    });
+  });
+  return left.filter(im=>im.n>0);
+}
+
 /* ---------- Remembered picks (this browser only) ---------- */
 
 const CB_MEMORY_KEY = 'caseBuilderMemory';
@@ -714,6 +735,66 @@ function cbAllOnXImplantTotal(){
   return Object.values(cb.implantCounts['Primary Implants'] || {}).reduce((n,x)=>n+(x||0),0);
 }
 
+/* The case's primary implants, one entry per size picked:
+   [{key: REF, n, label, profile}]. */
+function cbAllOnXImplants(){
+  const cat = WIZARD_IMPLANTS_CATEGORY_NAME[cb.sys];
+  const counts = cb.implantCounts['Primary Implants'] || {};
+  const out = [];
+  (SYSTEMS[cb.sys].catalog[cat] || []).forEach(g=>g.items.forEach(([nm,rf])=>{
+    if(counts[rf]) out.push({ key:rf, n:counts[rf], label:g.label, profile:implantProfileFor(cb.sys, cat, g.label, '') });
+  }));
+  return out;
+}
+
+/* A counted card's candidate parts and which implants each one fits:
+   {implants, cands, fits(partRef, implantRef), fitCount(partRef)}. With
+   implants of more than one platform, a part made for one of them must
+   not be counted for the others. */
+function cbAllOnXFit(pt){
+  const profile = cbAllOnXProfile();
+  const implants = cbAllOnXImplants();
+  const parts = new Map();
+  pt.options.forEach(opt=>optionGroups(cb.sys, opt, profile).forEach(g=>g.items.forEach(([nm,rf])=>{
+    if(!parts.has(rf)) parts.set(rf, { group:g.group, name:nm, category:g.group.sourceCategory || opt.category });
+  })));
+  const byRef = new Map(implants.map(im=>[im.key, im]));
+  const fits = (ref, implantRef) => {
+    const p = parts.get(ref), im = byRef.get(implantRef);
+    return !!(p && im) && partFits(cb.sys, p.category, p.group, p.name, im.profile);
+  };
+  const fitCount = ref => implants.filter(im=>fits(ref, im.key)).reduce((s,im)=>s+im.n, 0);
+  return { implants, cands:[...parts.keys()], fits, fitCount };
+}
+/* The implants none of a card's parts fit, e.g. NP implants in a card
+   holding only RP multi-unit abutments: [{label, n, fixable}] by
+   implant size; `fixable` when the card offers a part that fits them. */
+function cbAllOnXBare(fit, counts){
+  const inCard = Object.keys(counts).filter(r=>counts[r]);
+  if(!inCard.length) return [];
+  const out = [];
+  fit.implants.filter(im=>!inCard.some(r=>fit.fits(r, im.key))).forEach(im=>{
+    const o = out.find(x=>x.label===im.label);
+    if(o) o.n += im.n; else out.push({ label:im.label, n:im.n, fixable:fit.cands.some(c=>fit.fits(c, im.key)) });
+  });
+  return out;
+}
+function cbAllOnXGapNote(fit, counts){
+  const bare = cbAllOnXBare(fit, counts);
+  if(!bare.length) return '';
+  const n = bare.reduce((s,b)=>s+b.n, 0);
+  const what = bare.map(b=>`${b.n} × ${b.label}`).join(', ');
+  const fix = bare.every(b=>b.fixable)
+    ? ` Add a size that fits ${n===1?'it':'them'}.`
+    : bare.some(b=>b.fixable) ? ' Add a size for the ones this catalog has; for the rest, order from the manufacturer or your rep.'
+    : ' This catalog has none that do; order from the manufacturer or your rep if you need one.';
+  return `<p class="cb-warn">⚠ Nothing here fits ${n===1?'one of the implants':`${n} of the implants`} (${cbEsc(what)}).${fix}</p>`;
+}
+/* The pieces already in a card, for uncoveredImplants. */
+function cbAllOnXPieces(label, counts){
+  return Object.keys(counts).filter(r=>counts[r]).map(r=>({ key:r, pieces:counts[r]*cbPackFor(label, r) }));
+}
+
 function cbAllOnXCards(){
   const out = [];
   ['Primary Implants','Backup Implants'].forEach(role=>{
@@ -725,28 +806,32 @@ function cbAllOnXCards(){
     if(!cb.needed.includes(L)) return;
     const counts = cb.counts[L] = cb.counts[L] || {};
     const total = cbAllOnXImplantTotal();
-    // Only one part fits: add it without asking, one per implant.
-    const cands = [];
-    pt.options.forEach(opt=>optionGroups(cb.sys, opt, profile).forEach(g=>g.items.forEach(([,rf])=>cands.push(rf))));
+    const fit = cbAllOnXFit(pt);
+    const cands = fit.cands;
+    // Only one part fits, or the one used last time does: add it without
+    // asking, one for each implant it fits (not every implant: with NP and
+    // RP implants, an RP part covers only the RP ones).
     const last = cbLoadMemory()[`${cb.sys}|aox|${L}`];
     if(total && !Object.keys(counts).length && !cb.touched[L]){
-      if(cands.length===1) cb.follow[L] = cands[0];
-      else if(cands.includes(last)){ cb.follow[L] = last; cb.fromLast = { ...cb.fromLast, [L]:true }; }
+      if(cands.length===1 && fit.fitCount(cands[0])) cb.follow[L] = cands[0];
+      else if(cands.includes(last) && fit.fitCount(last)){ cb.follow[L] = last; cb.fromLast = { ...cb.fromLast, [L]:true }; }
     }
-    // A part added for every implant keeps up as implants are added or removed.
+    // A part added for every implant it fits keeps up as implants are added or removed.
     const fr = cb.follow[L];
-    if(fr && Object.keys(counts).every(r=>r===fr) && cands.includes(fr)) counts[fr] = Math.max(1, Math.ceil(total / cbPackFor(L, fr)));
+    if(fr && Object.keys(counts).every(r=>r===fr) && cands.includes(fr)) counts[fr] = Math.max(1, Math.ceil(fit.fitCount(fr) / cbPackFor(L, fr)));
     else if(fr) delete cb.follow[L];
     const lines = [];
     let groupCount = 0;
     pt.options.forEach(opt=>optionGroups(cb.sys, opt, profile).forEach(g=>{ groupCount++; g.items.forEach(([nm,rf])=>{
       if(counts[rf]) lines.push({ g, nm, rf, cat: opt.category });
     }); }));
+    const fN = cb.follow[L] ? fit.fitCount(cb.follow[L]) : 0;
+    const per = fN && fN < total ? (fN===1 ? 'One for the one implant it fits' : `One for each of the ${fN} implants it fits`) : 'One per implant';
     const followNote = cb.follow[L] && counts[cb.follow[L]]
-      ? `<p class="cb-note">${cands.length===1 ? 'The only one that fits, so it was added. ' : (cb.fromLast && cb.fromLast[L] ? 'Same as your last All-on-X case. ' : '')}One per implant; the count follows the implants above.</p>` : '';
+      ? `<p class="cb-note">${cands.length===1 ? 'The only one that fits, so it was added. ' : (cb.fromLast && cb.fromLast[L] ? 'Same as your last All-on-X case. ' : '')}${per}; the count follows the implants above.</p>` : '';
     let html = lines.map(l=>cbCountRow(L, groupCount>1 ? `${l.g.group.label} · ${l.nm}` : l.nm, l.rf, counts[l.rf], parsePackSize(l.nm, l.g.group.label), l.g.group.caution)).join('');
     let kinds = lines.flatMap(l=>diagramKindsFor(cb.sys, l.g.group.sourceCategory || l.cat, { ...l.g.group, items: l.g.items }));
-    html += followNote;
+    html += cbAllOnXGapNote(fit, counts) + followNote;
     if(!lines.length || cb.adding[L]){
       const r = resolvePartPick(cb.sys, pt, profile, cb.pickers[L], null);
       const picker = cb.pickers[L] = { opt:r.opt, group:r.group, ref:null };
@@ -758,7 +843,7 @@ function cbAllOnXCards(){
     } else {
       if(cands.length>1) html += `<button type="button" class="cb-link" data-a="xadd"${cbData({l:L})}>+ Add another size</button>`;
     }
-    const missing = !lines.length && cb.showMissing;
+    const missing = (!lines.length || cbAllOnXBare(fit, counts).some(b=>b.fixable)) && cb.showMissing;
     out.push(`<div class="cb-card${missing?' cb-missing-card':''}" id="cb-part-${L.replace(/\W+/g,'-')}"><h3>${cbEsc(L)}<button type="button" class="cb-x" data-a="need"${cbData({l:L})} title="Not needed" aria-label="Not needed: ${cbEsc(L)}">✕</button></h3>${cbDiagram(L, kinds)}${html}</div>`);
   });
   return out.join('');
@@ -840,6 +925,9 @@ function cbCollect(){
         if(counts[rf]){ any = true; add(rf, nm, g.group, g.group.sourceCategory || opt.category, counts[rf], 'packages'); }
       })));
       if(!any) missing.push(pt.label.toLowerCase());
+      // Implants of another platform that nothing in the card fits (e.g.
+      // NP implants with only RP abutments) still need a size of their own.
+      else cbAllOnXBare(cbAllOnXFit(pt), counts).filter(b=>b.fixable).forEach(b=>missing.push(`${pt.label.toLowerCase()} for ${b.label}`));
     });
     if(!cb.needed.length) missing.push('parts');
     return { lines:[...lines.values()], missing, slots };
@@ -1152,7 +1240,8 @@ function cbOnClick(e){
         }
       }
       else if(x){
-        // All-on-X: tapping a size adds it, one per implant not yet covered.
+        // All-on-X: tapping a size adds it, one for each implant it fits
+        // that the card's other parts don't already cover.
         const counts = cb.counts[d.l] = cb.counts[d.l] || {};
         if(!counts[d.r]){
           const pt = cbPartTypes().find(t=>t.label===d.l);
@@ -1160,7 +1249,10 @@ function cbOnClick(e){
           const name = g ? (g.items.find(([,r])=>r===d.r) || [''])[0] : '';
           const pack = parsePackSize(name, cur.group || '');
           const covered = Object.keys(counts).reduce((n,r)=>n+counts[r]*cbPackFor(d.l, r), 0);
-          const want = Math.max(1, cbAllOnXImplantTotal() - covered);
+          const fit = cbAllOnXFit(pt);
+          const open = uncoveredImplants(fit.implants, cbAllOnXPieces(d.l, counts), fit.fits, fit.cands)
+            .filter(im=>fit.fits(d.r, im.key)).reduce((s,im)=>s+im.n, 0);
+          const want = Math.max(1, open);
           counts[d.r] = Math.max(1, Math.ceil(want / pack));
           if(!covered && !cb.touched[d.l]) cb.follow[d.l] = d.r; else delete cb.follow[d.l];
         }

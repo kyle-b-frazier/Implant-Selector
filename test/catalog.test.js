@@ -144,6 +144,7 @@ test('every group cites its catalog page, or says what is unverified', () => {
     'Guided Template Abutment w/Screw — CC S',
     'Healing Abutment — for TiUnite® 45°/60° multi-unit abutments',
     'NP (6mm)',
+    'RC',
     'Replacement Coping Screw, Neotorque® — GM Abutment',
     'TiUltra® Twist & Pilot Drills',
   ]);
@@ -177,6 +178,22 @@ test('Straumann BLT: SC, NC and RC parts stay on their own connection', () => {
   assert.ok(fits('blt', 'Replacement Screws', '025.2926', rc)); // NC/RC shared
   assert.ok(!fits('blt', 'Replacement Screws', '025.2926', sc));
   assert.ok(fits('blt', 'Replacement Screws', '025.0031', sc)); // SC basal screw
+});
+
+test('Straumann BLT: every platform gets impression parts and a final abutment of its own', () => {
+  const types = $('builderPartTypes')('blt');
+  const offered = (label, profile) => JSON.parse(JSON.stringify(types.find((p) => p.label === label).options
+    .flatMap((o) => $('optionGroups')('blt', o, profile).flatMap((g) => g.items.map(([, ref]) => ref)))));
+  const nc = implant('blt', '021.3310');
+  for (const ref of ['021.5310', '021.7310']) { // Ø4.1 and Ø4.8 RC
+    const rc = implant('blt', ref);
+    assert.deepEqual(offered('Impression Coping', rc), ['025.4202', '025.4201', '025.4101']);
+    assert.deepEqual(offered('Final Abutment', rc), ['022.0103']); // RC Variobase for Crown
+  }
+  const ncFinal = offered('Final Abutment', nc);
+  for (const ref of ['022.2102', '025.2921', '022.0106', '022.2410']) assert.ok(ncFinal.includes(ref), ref); // anatomic, Variobase, gold
+  assert.ok(!ncFinal.includes('022.0084')); // Variobase for Crown AS stays out, as for BLC
+  assert.ok(!offered('Impression Coping', nc).includes('025.4202'));
 });
 
 test('Nobel conical connection: implants map to the right platform', () => {
@@ -614,4 +631,72 @@ test('case builder: overdenture parts exist and the abutment fits the implant pl
   const np = implant('nact', SYSTEMS.nact.catalog.Implants.find((g) => /3\.5mm/.test(g.label)).items[0][1]);
   const labels = $('optionGroups')('nact', OD.nact[0].options[0], np).map((g) => g.group.label);
   assert.ok(labels.length && labels.every((l) => l.startsWith('NP')), labels.join(', '));
+});
+
+test('case builder All-on-X: an RB/WB part covers the implants with fewer choices first', () => {
+  const fitsTo = { rbwb: ['rb', 'wb'], wbOnly: ['wb'] };
+  const fits = (part, implantKey) => fitsTo[part].includes(implantKey);
+  const implants = [{ key: 'wb', n: 2 }, { key: 'rb', n: 2 }];
+  // Two RB/WB pieces go on the RB implants, which nothing else fits.
+  assert.deepEqual(plain($('uncoveredImplants')(implants, [{ key: 'rbwb', pieces: 2 }], fits, ['rbwb', 'wbOnly'])), [{ key: 'wb', n: 2 }]);
+  // WB-only pieces are placed first, leaving the RB/WB ones for the RB implants.
+  assert.deepEqual(plain($('uncoveredImplants')(implants, [{ key: 'rbwb', pieces: 2 }, { key: 'wbOnly', pieces: 2 }], fits, ['rbwb', 'wbOnly'])), []);
+  assert.deepEqual(plain($('uncoveredImplants')(implants, [], fits, ['rbwb', 'wbOnly'])), plain(implants));
+});
+
+test('case builder All-on-X: with NP and RP implants, a part is counted only for the implants it fits', () => {
+  // A browser-like page for the builder: remembered picks, and a page to draw on.
+  const store = {};
+  const view = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  Object.assign(ctx, {
+    localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } },
+    document: { getElementById: (id) => (id === 'builderView' ? view : null), querySelectorAll: () => [], querySelector: () => null },
+    window: { scrollBy() {}, scrollTo() {} },
+  });
+  const run = (code) => vm.runInContext(code, ctx);
+  const tap = (label, group, ref) => {
+    run(`cb.pickers[${JSON.stringify(label)}] = { opt: 0, group: ${JSON.stringify(group)}, ref: null }`);
+    const btn = { dataset: { a: 'item', l: label, r: ref, m: 'x' }, closest: () => null };
+    ctx.__tap = { target: { closest: (s) => (s === '[data-a]' ? btn : null) } };
+    run('cbOnClick(__tap)');
+  };
+  try {
+    // NobelActive: 2 × Ø3.5 (NP) and 2 × Ø4.3 (RP); the last case used RP parts.
+    store.caseBuilderMemory = JSON.stringify({ 'nact|aox|Multi-unit Abutments': '38882', 'nact|aox|Cover Screws': '36650' });
+    run(`cb = newCase('allonx'); cbSetSystem('nact');
+         cb.needed = ['Primary Implants', 'Multi-unit Abutments', 'Cover Screws'];
+         cb.implantCounts['Primary Implants'] = { '34126': 2, '34132': 2 };`);
+    const html = run('cbAllOnXCards()');
+    assert.deepEqual(plain(run('cb.counts')), { 'Multi-unit Abutments': { 38882: 2 }, 'Cover Screws': { 36650: 2 } });
+    assert.match(html, /Nothing here fits 2 of the implants \(2 × NobelActive® — Ø3\.5mm\)/);
+    assert.deepEqual(plain(run('cbCollect()').missing), ['multi-unit abutments for NobelActive® — Ø3.5mm', 'cover screws for NobelActive® — Ø3.5mm']);
+    // Tapping an NP size adds one for each NP implant, not one per implant.
+    tap('Multi-unit Abutments', 'Straight', '38881');
+    tap('Cover Screws', 'Cover screw', '36649');
+    assert.deepEqual(plain(run('cb.counts')), { 'Multi-unit Abutments': { 38882: 2, 38881: 2 }, 'Cover Screws': { 36650: 2, 36649: 2 } });
+    assert.deepEqual(plain(run('cbCollect()').missing), []);
+    assert.deepEqual(plain(run('orderWarnings(Object.fromEntries(cbCollect().lines.map((l) => ["nact::" + l.ref, { name: l.name, group: l.group.label, category: l.category, qty: l.packages, system: "nact", ref: l.ref }])))')), []);
+
+    // A part that fits every implant is still one per implant.
+    run(`cb = newCase('allonx'); cbSetSystem('blx');
+         cb.needed = ['Primary Implants', 'Multi-unit Abutments'];
+         cb.implantCounts['Primary Implants'] = { '061.4310': 2, '061.7310': 2 };`);
+    run('cbAllOnXCards()');
+    tap('Multi-unit Abutments', 'Straight, angulation 0° (sterile)', '062.4723S');
+    assert.deepEqual(plain(run('cb.counts')), { 'Multi-unit Abutments': { '062.4723S': 4 } });
+
+    // NobelActive Ø3.0 has no multi-unit abutment: a warning, not a pick to make.
+    store.caseBuilderMemory = '{}';
+    run(`cb = newCase('allonx'); cbSetSystem('nact');
+         cb.needed = ['Primary Implants', 'Multi-unit Abutments'];
+         cb.implantCounts['Primary Implants'] = { '36770': 1, '34126': 3 };`);
+    run('cbAllOnXCards()');
+    tap('Multi-unit Abutments', 'Straight', '38881');
+    assert.deepEqual(plain(run('cb.counts')), { 'Multi-unit Abutments': { 38881: 3 } });
+    assert.match(run('cbAllOnXCards()'), /This catalog has none that do/);
+    assert.deepEqual(plain(run('cbCollect()').missing), []);
+  } finally {
+    run('cb = null');
+    for (const k of ['localStorage', 'document', 'window', '__tap']) delete ctx[k];
+  }
 });

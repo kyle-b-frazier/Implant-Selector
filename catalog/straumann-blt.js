@@ -20,8 +20,10 @@
    line exists in Straumann's catalog but wasn't verified in enough
    depth to include here with confidence — no
    All-on-X Components section for BLT yet. RC-platform coverage below is
-   solid for Screw-retained/Variobase basics but thinner than NC; verify
-   any RC restorative item against the current catalog before ordering. */
+   solid for Screw-retained/Variobase basics but thinner than NC: it has
+   no temporary abutments, and its impression parts come from Straumann's
+   shop rather than the catalog. Verify any RC restorative item against
+   the current catalog before ordering. */
 const CATALOG_BLT = {
 "Implants": [
   {label:"Ø 2.9mm SC — SLActive®, Roxolid®", source:"Straumann 2022/2023 p.26", material:"Roxolid®", items:[
@@ -114,6 +116,11 @@ const CATALOG_BLT = {
     ["Closed Tray, 12.3mm","025.2201"],["Implant Analog, 11mm","025.2101"],
     ["Scanbody, Ø3.5mm, H10mm","025.2915"],["Repositionable Analog, 17mm","025.2102"],
     ["Bite Registration Aid, short, H8mm (4/pkg)","025.2208-04"],["Bite Registration Aid, long, H12mm (4/pkg)","025.2212-04"]
+  ]},
+  // Article numbers and names from Straumann's online shop (Dec 2026);
+  // not yet checked against the 2022/2023 catalog (see FOLLOW-UP.md).
+  {label:"RC", unverified:"Not checked against Straumann 2022/2023: 025.4202, 025.4201 and 025.4101 are from Straumann's online shop", material:"TAN / POM", items:[
+    ["Open Tray, short, 16.5mm","025.4202"],["Closed Tray","025.4201"],["Implant Analog, 11mm","025.4101"]
   ]}
 ],
 "Temporary Abutments": [
